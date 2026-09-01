@@ -116,7 +116,7 @@ export default function BillingHistoryScreen() {
     // 1. Text Search Filter
     const matchesSearch =
       String(bill.customerName || '').toLowerCase().includes(search.toLowerCase()) ||
-      String(bill.vehicleNumber || '').toLowerCase().includes(search.toLowerCase()) ||
+      String(bill.driverVehicleNumber || '').toLowerCase().includes(search.toLowerCase()) ||
       String(bill.id || '').toLowerCase().includes(search.toLowerCase());
 
     // 2. Status Filter
@@ -135,8 +135,8 @@ export default function BillingHistoryScreen() {
 
   const handleDelete = (id: string) => {
     Alert.alert(
-      "Delete Bill",
-      "Are you sure you want to delete this bill?",
+      "Delete Invoice",
+      "Are you sure you want to delete this invoice?",
       [
         { text: "Cancel", style: "cancel" },
         {
@@ -154,9 +154,8 @@ export default function BillingHistoryScreen() {
     );
   };
 
-  const renderItem = ({ item }: { item: Bill }) => {
-    const statusStyle = getStatusColor(item.status);
-
+  const renderBill = ({ item }: { item: Bill }) => {
+    const statusObj = getStatusColor(item.status);
     return (
       <TouchableOpacity
         style={styles.card}
@@ -171,10 +170,10 @@ export default function BillingHistoryScreen() {
         <View style={styles.row}>
           <View style={{ flex: 1, marginRight: 8 }}>
             <Text style={styles.customerName} numberOfLines={1}>{item.customerName}</Text>
-            <Text style={styles.vehicleInfo}>{item.vehicleNumber}</Text>
+            <Text style={styles.vehicleInfo}>{item.vehicleModel || 'Cab'} ({item.driverVehicleNumber})</Text>
           </View>
           <View style={{ flexDirection: 'row', alignItems: 'center' }}>
-            <Text style={styles.amount}>₹{item.amount.toFixed(2)}</Text>
+            <Text style={styles.amount}>₹{(item.grandTotal || 0).toFixed(2)}</Text>
             <TouchableOpacity
               style={{ marginLeft: 10, padding: 4 }}
               onPress={() => handleDelete(item.id)}
@@ -191,8 +190,8 @@ export default function BillingHistoryScreen() {
             Invoice {item.id} • {formatDate(item.date)}
           </Text>
 
-          <View style={[styles.statusBadge, { backgroundColor: statusStyle.bg }]}>
-            <Text style={[styles.statusText, { color: statusStyle.text }]}>{item.status}</Text>
+          <View style={[styles.statusBadge, { backgroundColor: statusObj.bg }]}>
+            <Text style={[styles.statusText, { color: statusObj.text }]}>{item.status}</Text>
           </View>
         </View>
 
@@ -282,7 +281,7 @@ export default function BillingHistoryScreen() {
         ) : (
           <FlatList
             data={filteredBills}
-            renderItem={renderItem}
+            renderItem={renderBill}
             keyExtractor={(item, index) => (item.id || Math.random()).toString() + '-' + index}
             contentContainerStyle={styles.listContent}
             showsVerticalScrollIndicator={false}

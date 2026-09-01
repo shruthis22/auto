@@ -1,10 +1,10 @@
 {
   "expo": {
-    "name": "Car Point",
-    "slug": "AutoMobile",
+    "name": "Tharani Cabs",
+    "slug": "TharaniCabs",
     "version": "1.0.0",
     "orientation": "portrait",
-    "icon": "./assets/playstore-icon.jpg",
+    "icon": "./assets/tharani-logo.png",
     "scheme": "automobile",
     "userInterfaceStyle": "automatic",
     "newArchEnabled": true,
@@ -17,8 +17,8 @@
     ],
     "android": {
       "adaptiveIcon": {
-        "backgroundColor": "#E6F4FE",
-        "foregroundImage": "./assets/playstore-icon.jpg"
+        "backgroundColor": "#ffffff",
+        "foregroundImage": "./assets/tharani-logo.png"
       },
       "edgeToEdgeEnabled": true,
       "predictiveBackGestureEnabled": false,
@@ -33,7 +33,7 @@
       [
         "expo-splash-screen",
         {
-          "image": "./assets/playstore-icon.jpg",
+          "image": "./assets/tharani-logo.png",
           "imageWidth": 200,
           "resizeMode": "contain",
           "backgroundColor": "#ffffff",

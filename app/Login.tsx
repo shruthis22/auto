@@ -35,8 +35,9 @@ export default function LoginScreen() {
     <View style={styles.container}>
 
       <Image
-        source={require("../assets/company-logo.jpg")}
+        source={require("../assets/tharani-logo.png")}
         style={styles.logo}
+        resizeMode="contain"
       />
       <Text style={styles.header}>Enter Access PIN</Text>
 
@@ -75,8 +76,8 @@ const styles = StyleSheet.create({
     padding: 20,
   },
   logo: {
-    height: 100,
-    width: 100,
+    height: 120,
+    width: 250,
     marginBottom: 20,
   },
   header: {

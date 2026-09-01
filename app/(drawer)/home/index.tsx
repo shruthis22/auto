@@ -3,12 +3,10 @@ import DateTimePicker from '@react-native-community/datetimepicker';
 import { DrawerActions, useNavigation } from '@react-navigation/native';
 import { useRouter } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useState } from 'react';
 import {
-  ActivityIndicator,
-  Alert,
-  Keyboard,
   KeyboardAvoidingView,
+  Modal,
   Platform,
   ScrollView,
   StyleSheet,
@@ -19,840 +17,521 @@ import {
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useDispatch, useSelector } from 'react-redux';
-import { Bill, fetchProductsFromGoogleSheets, Product, saveBillToGoogleSheets } from "../../../redux/billSlice"; // UPDATED IMPORT
-import { AppDispatch, RootState } from '../../../redux/store'; // Added AppDispatch for async thunks
+import { Bill, saveBillToGoogleSheets } from "../../../redux/billSlice";
+import { AppDispatch, RootState } from '../../../redux/store';
 import { printBill } from '../../../utils/printBill';
+import { shareBill } from '../../../utils/shareBill';
 
+// ─── Custom Alert Component ────────────────────────────────────────────────────
+interface CustomAlertProps {
+  visible: boolean;
+  title: string;
+  message: string;
+  onDismiss: () => void;
+  type?: 'success' | 'error' | 'info';
+}
 
+function CustomAlert({ visible, title, message, onDismiss, type = 'info' }: CustomAlertProps) {
+  const iconName = type === 'success' ? 'checkmark-circle' : type === 'error' ? 'close-circle' : 'information-circle';
+  const iconColor = type === 'success' ? '#10B981' : type === 'error' ? '#EF4444' : '#3B82F6';
+  return (
+    <Modal transparent visible={visible} animationType="fade" onRequestClose={onDismiss}>
+      <View style={alertStyles.overlay}>
+        <View style={alertStyles.card}>
+          <Ionicons name={iconName as any} size={48} color={iconColor} style={{ marginBottom: 12 }} />
+          <Text style={alertStyles.title}>{title}</Text>
+          <Text style={alertStyles.message}>{message}</Text>
+          <TouchableOpacity style={[alertStyles.button, { backgroundColor: iconColor }]} onPress={onDismiss}>
+            <Text style={alertStyles.buttonText}>OK</Text>
+          </TouchableOpacity>
+        </View>
+      </View>
+    </Modal>
+  );
+}
+
+const alertStyles = StyleSheet.create({
+  overlay: { flex: 1, backgroundColor: 'rgba(0,0,0,0.5)', justifyContent: 'center', alignItems: 'center', padding: 30 },
+  card: { backgroundColor: '#FFF', borderRadius: 16, padding: 24, alignItems: 'center', width: '100%', shadowColor: '#000', shadowOffset: { width: 0, height: 4 }, shadowOpacity: 0.15, shadowRadius: 10, elevation: 8 },
+  title: { fontSize: 18, fontWeight: '700', color: '#1F2937', marginBottom: 8, textAlign: 'center' },
+  message: { fontSize: 14, color: '#6B7280', marginBottom: 20, textAlign: 'center', lineHeight: 20 },
+  button: { paddingHorizontal: 32, paddingVertical: 12, borderRadius: 8 },
+  buttonText: { color: '#FFF', fontWeight: '700', fontSize: 16 },
+});
+
+// ─── Input with unit suffix ────────────────────────────────────────────────────
+interface UnitInputProps {
+  value: string;
+  onChangeText: (text: string) => void;
+  placeholder?: string;
+  unit: string;
+}
+
+function UnitInput({ value, onChangeText, placeholder = "0", unit }: UnitInputProps) {
+  return (
+    <View style={unitStyles.container}>
+      <TextInput
+        style={unitStyles.input}
+        placeholder={placeholder}
+        placeholderTextColor="#9CA3AF"
+        keyboardType="numeric"
+        value={value}
+        onChangeText={onChangeText}
+      />
+      <View style={unitStyles.unitBadge}>
+        <Text style={unitStyles.unitText}>{unit}</Text>
+      </View>
+    </View>
+  );
+}
+
+const unitStyles = StyleSheet.create({
+  container: { flexDirection: 'row', backgroundColor: '#F9FAFB', borderWidth: 1, borderColor: '#D1D5DB', borderRadius: 8, overflow: 'hidden' },
+  input: { flex: 1, paddingHorizontal: 12, paddingVertical: 10, fontSize: 15, color: '#1F2937' },
+  unitBadge: { backgroundColor: '#E5E7EB', paddingHorizontal: 10, justifyContent: 'center', borderLeftWidth: 1, borderLeftColor: '#D1D5DB' },
+  unitText: { fontSize: 12, fontWeight: '700', color: '#4B5563' },
+});
+
+// ─── Bill Number Logic ─────────────────────────────────────────────────────────
+function getBillCounter(): number {
+  // In a real app this would be persisted in AsyncStorage
+  // For now we use a module-level counter that increments per session
+  return billCounterRef;
+}
+let billCounterRef = 0;
 
 export default function BillingScreen() {
   const navigation = useNavigation();
-  const router = useRouter();
-
-  // Typed dispatch is recommended for AsyncThunks
   const dispatch = useDispatch<AppDispatch>();
+  const isSaving = useSelector((state: RootState) => state.billing.status === 'loading');
+  const existingBills = useSelector((state: RootState) => state.billing.bills);
 
-  const availableProducts = useSelector((state: RootState) => state.billing.products);
+  // Custom alert state
+  const [alert, setAlert] = useState<{ visible: boolean; title: string; message: string; type: 'success' | 'error' | 'info' }>({ visible: false, title: '', message: '', type: 'info' });
+  const showAlert = (title: string, message: string, type: 'success' | 'error' | 'info' = 'info') => setAlert({ visible: true, title, message, type });
+  const dismissAlert = () => setAlert(a => ({ ...a, visible: false }));
 
-  useEffect(() => {
-    // Only fetch if we don't have products yet (optimization)
-    if (availableProducts.length === 0) {
-      dispatch(fetchProductsFromGoogleSheets());
-    }
-  }, [dispatch]);
+  // Customer Details
+  const [customerName, setCustomerName] = useState("");
+  const [customerPhone, setCustomerPhone] = useState("");
+  const [customerAddress, setCustomerAddress] = useState("");
+  const [customerGstin, setCustomerGstin] = useState("");
+  const [customerType, setCustomerType] = useState("CORPORATE");
 
-  const [productName, setProductName] = useState("");
-  const [qty, setQty] = useState('1');
-  const [rate, setRate] = useState('');
+  // Trip Details
+  const [pickupLocation, setPickupLocation] = useState("");
+  const [dropLocation, setDropLocation] = useState("");
 
-  const [labourName, setLabourName] = useState('');
-  const [labourCost, setLabourCost] = useState('');
+  const [tripDate, setTripDate] = useState<Date>(new Date());
+  const [showDatePicker, setShowDatePicker] = useState(false);
 
-  const [customerName, setCustomerName] = useState('');
-  const [phone, setPhone] = useState('');
-  const [vehicle, setVehicle] = useState('');
-  const [vehicleName, setVehicleName] = useState('');
+  const [pickupTime, setPickupTime] = useState<Date>(new Date());
+  const [showPickupTimePicker, setShowPickupTimePicker] = useState(false);
+  const [pickupTimeSet, setPickupTimeSet] = useState(false);
 
+  const [dropTime, setDropTime] = useState<Date>(new Date());
+  const [showDropTimePicker, setShowDropTimePicker] = useState(false);
+  const [dropTimeSet, setDropTimeSet] = useState(false);
 
-  const [remarks, setRemarks] = useState("");
-  const [currentKm, setCurrentKm] = useState("");
-  const [nextServiceKm, setNextServiceKm] = useState("");
+  // Driver & Vehicle
+  const [driverName, setDriverName] = useState("");
+  const [driverVehicleNumber, setDriverVehicleNumber] = useState("");
+  const [vehicleModel, setVehicleModel] = useState("");
+
+  // Fare Details
+  const [totalKm, setTotalKm] = useState("");
+  const [ratePerKm, setRatePerKm] = useState("");
+  const [totalHours, setTotalHours] = useState("");
+  const [driverBata, setDriverBata] = useState("");
+  const [tollAndParking, setTollAndParking] = useState("");
+  const [extraHours, setExtraHours] = useState("");
+  const [extraHoursAmount, setExtraHoursAmount] = useState("");
   const [advancePayment, setAdvancePayment] = useState("");
-  const [pendingAmount, setPendingAmount] = useState("");
-  const [nextServiceDate, setNextServiceDate] = useState<Date | null>(null);
-  const [showServiceDatePicker, setShowServiceDatePicker] = useState(false);
 
-  const [showDropdown, setShowDropdown] = useState(false);
-  const [filteredProducts, setFilteredProducts] = useState<Product[]>([]);
+  // Calculations
+  const numTotalKm = parseFloat(totalKm) || 0;
+  const numRatePerKm = parseFloat(ratePerKm) || 0;
+  const cabFare = numTotalKm * numRatePerKm;
+  const numDriverBata = parseFloat(driverBata) || 0;
+  const numTollAndParking = parseFloat(tollAndParking) || 0;
+  const numExtraHoursAmount = parseFloat(extraHoursAmount) || 0;
+  const numAdvancePayment = parseFloat(advancePayment) || 0;
+  const grandTotal = cabFare + numDriverBata + numTollAndParking + numExtraHoursAmount;
+  const pendingAmount = Math.max(0, grandTotal - numAdvancePayment);
 
-  // New Loading State
-  const [isSaving, setIsSaving] = useState(false);
+  const formatTime = (date: Date) =>
+    date.toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', hour12: true });
 
-  const [cartItems, setCartItems] = useState<{
-    id: string;
-    name: string;
-    qty: number;
-    rate: number;
-    amount: number;
-    type: 'product' | 'labour'
-  }[]>([]);
-
-  // --- CALCULATIONS ---
-  const subtotal = useMemo(() => cartItems.reduce((sum, item) => sum + item.amount, 0), [cartItems]);
-  const tax = subtotal * 0; // 0% Tax
-  const grandTotal = subtotal + tax;
-
-  useEffect(() => {
-    const advance = parseFloat(advancePayment) || 0;
-    const pending = Math.max(0, grandTotal - advance);
-    setPendingAmount(pending > 0 ? String(pending) : '0');
-  }, [grandTotal, advancePayment]);
-
-  const handleSearchProduct = (text: string) => {
-    setProductName(text);
-    if (text.length > 0) {
-      const filtered = availableProducts.filter(p =>
-        p.name.toLowerCase().includes(text.toLowerCase())
-      );
-      setFilteredProducts(filtered);
-      setShowDropdown(true);
-    } else {
-      setShowDropdown(false);
-    }
+  const generateBillId = () => {
+    // Find the highest existing bill number and increment
+    const existingNumbers = existingBills
+      .map(b => parseInt(b.id?.replace('TC-', '') || '0'))
+      .filter(n => !isNaN(n));
+    const nextNumber = existingNumbers.length > 0 ? Math.max(...existingNumbers) + 1 : 1;
+    return `TC-${String(nextNumber).padStart(3, '0')}`;
   };
 
-  const handleSelectProduct = (product: Product) => {
-    setProductName(product.name);
-    setRate(String(product.price));
-    setShowDropdown(false);
-    Keyboard.dismiss();
-  };
-
-  const handleAddItem = () => {
-    if (!productName) {
-      Alert.alert('Missing Info', 'Please select a product');
-      return;
-    }
-    const quantity = parseFloat(qty) || 0;
-    const unitPrice = parseFloat(rate) || 0;
-
-    if (quantity <= 0 || unitPrice <= 0) {
-      Alert.alert('Invalid Input', 'Quantity and Amount must be greater than 0');
-      return;
-    }
-
-    const newItem = {
-      id: Date.now().toString(),
-      name: productName,
-      qty: quantity,
-      rate: unitPrice,
-      amount: quantity * unitPrice,
-      type: 'product' as const
-    };
-
-    setCartItems([...cartItems, newItem]);
-
-    setProductName("");
-    setQty('1');
-    setRate('');
-  };
-
-  const handleAddLabour = () => {
-    if (!labourName || !labourCost) return;
-
-    const cost = parseFloat(labourCost) || 0;
-    const newItem = {
-      id: Date.now().toString(),
-      name: labourName,
-      qty: 1,
-      rate: cost,
-      amount: cost,
-      type: 'labour' as const
-    };
-
-    setCartItems([...cartItems, newItem]);
-    setLabourName('');
-    setLabourCost('');
-  };
-
-  const handleRemoveItem = (id: string) => {
-    setCartItems(cartItems.filter(item => item.id !== id));
-  };
-
-  // --- UPDATED SAVE FUNCTION ---
-  const handlePrintBill = async () => {
-
-    if (cartItems.length === 0) {
-      Alert.alert('Empty Bill', 'Please add items before printing.');
-      return;
-    }
-
-    if (!customerName) {
-      Alert.alert('Missing Info', 'Please enter customer name.');
-      return;
-    }
-
-    // Start Loading
-    setIsSaving(true);
-
-    const newBill: Bill = {
-      id: `#INV-${Math.floor(100000 + Math.random() * 900000)}`,
-      customerName,
-      vehicleNumber: vehicle || 'N/A',
-      vehicleName: vehicleName || '',
-      customerPhone: phone,
-      date: new Date().toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' }),
-      status: (pendingAmount && parseFloat(pendingAmount) > 0) ? 'Pending' : 'Paid',
-      amount: grandTotal,
-      subtotal,
-      tax,
-      discount: 0,
+  const constructBillPayload = (): Bill => {
+    const formattedTripDate = `${tripDate.getFullYear()}-${String(tripDate.getMonth() + 1).padStart(2, '0')}-${String(tripDate.getDate()).padStart(2, '0')}`;
+    const formattedTodayDate = new Date().toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' });
+    return {
+      id: generateBillId(),
+      customerName: customerName || 'N/A',
+      customerPhone,
+      customerAddress,
+      customerGstin,
+      customerType,
+      date: formattedTodayDate,
+      pickupLocation,
+      pickupTime: pickupTimeSet ? formatTime(pickupTime) : '',
+      dropLocation,
+      dropTime: dropTimeSet ? formatTime(dropTime) : '',
+      vehicleModel,
+      totalKm: numTotalKm,
+      ratePerKm: numRatePerKm,
+      totalHours: parseFloat(totalHours) || 0,
+      driverName,
+      driverVehicleNumber,
+      tripDate: formattedTripDate,
+      driverBata: numDriverBata,
+      tollAndParking: numTollAndParking,
+      extraHours: parseFloat(extraHours) || 0,
+      extraHoursAmount: numExtraHoursAmount,
+      cabFare,
       grandTotal,
-      items: cartItems,
-      remarks: remarks,
-      currentKm: currentKm ? parseFloat(currentKm) : 0,
-      nextServiceKm: nextServiceKm ? parseFloat(nextServiceKm) : 0,
-      advancePayment: advancePayment ? parseFloat(advancePayment) : 0,
-      pendingAmount: pendingAmount ? parseFloat(pendingAmount) : 0,
-      nextServiceDate: nextServiceDate
-        ? `${nextServiceDate.getFullYear()}-${String(nextServiceDate.getMonth() + 1).padStart(2, '0')}-${String(nextServiceDate.getDate()).padStart(2, '0')}`
-        : '',
-      paymentHistory: (() => {
-        const adv = advancePayment ? parseFloat(advancePayment) : 0;
-        const pen = pendingAmount ? parseFloat(pendingAmount) : 0;
-        const initialPayment = adv > 0 ? adv : (pen === 0 ? grandTotal : 0);
-        return initialPayment > 0 ? [{ date: new Date().toISOString(), amount: initialPayment }] : [];
-      })()
+      advancePayment: numAdvancePayment,
+      pendingAmount,
+      status: pendingAmount > 0 ? 'Pending' : 'Paid',
+      paymentHistory: numAdvancePayment > 0 ? [{ date: new Date().toISOString(), amount: numAdvancePayment }] : []
     };
+  };
 
+  const resetForm = () => {
+    setCustomerName(''); setCustomerPhone(''); setCustomerAddress(''); setCustomerGstin('');
+    setCustomerType('CORPORATE');
+    setPickupLocation(''); setDropLocation('');
+    setTripDate(new Date());
+    setPickupTime(new Date()); setPickupTimeSet(false);
+    setDropTime(new Date()); setDropTimeSet(false);
+    setDriverName(''); setDriverVehicleNumber(''); setVehicleModel('');
+    setTotalKm(''); setRatePerKm(''); setTotalHours('');
+    setDriverBata(''); setTollAndParking(''); setExtraHours(''); setExtraHoursAmount('');
+    setAdvancePayment('');
+  };
+
+  const handlePrintBill = async () => {
+    if (!customerName || grandTotal <= 0) {
+      showAlert('Missing Info', 'Please enter customer name and at least the Total KM and Rate/KM.', 'error');
+      return;
+    }
     try {
-      // 1. Save to Google Sheets
-      await dispatch(saveBillToGoogleSheets(newBill)).unwrap();
-      
-      // STOP LOADING IMMEDIATELY! (Fixes the print dialog freeze)
-      setIsSaving(false);
-      
-      // 2. Generate PDF in the background (Remove 'await')
-      printBill(newBill).catch(console.error);
-
-      // 3. Reset Form IMMEDIATELY
-      setCartItems([]);
-      setCustomerName('');
-      setPhone('');
-      setVehicle('');
-      setRemarks('');
-      setCurrentKm('');
-      setNextServiceKm('');
-      setVehicleName('');
-      setAdvancePayment('');
-      setPendingAmount('');
-      setNextServiceDate(null);
-      setProductName("");
-      setQty('1');
-      setRate('');
-      setLabourName('');
-      setLabourCost('');
-
-      // 4. Show Success Alert last
-      Alert.alert('Success', 'Bill saved to Google Sheets and PDF generated!');
+      const payload = constructBillPayload();
+      await dispatch(saveBillToGoogleSheets(payload)).unwrap();
+      await printBill(payload);
+      resetForm();
+      showAlert('Success!', 'Invoice saved and sent to printer successfully.', 'success');
     } catch (error: any) {
-      setIsSaving(false); // Ensure loading stops on error
-      Alert.alert("Failed to Save", "Check your Internet Connection");
+      showAlert('Error', error.message || 'Failed to save or print invoice.', 'error');
+    }
+  };
+
+  const handleShareBill = async () => {
+    if (!customerName || grandTotal <= 0) {
+      showAlert('Missing Info', 'Please enter customer name and at least the Total KM and Rate/KM.', 'error');
+      return;
+    }
+    try {
+      const payload = constructBillPayload();
+      await dispatch(saveBillToGoogleSheets(payload)).unwrap();
+      await shareBill(payload);
+    } catch (error: any) {
+      showAlert('Error', error.message || 'Failed to save or share invoice.', 'error');
     }
   };
 
   return (
-    <SafeAreaView style={styles.safeArea}>
-      <StatusBar style="dark" backgroundColor="#FFFFFF" />
-      <KeyboardAvoidingView
-        behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
-        style={styles.keyboardView}
-      >
+    <SafeAreaView style={styles.container} edges={['top', 'left', 'right']}>
+      <StatusBar style="dark" />
 
-        <View style={styles.cardMenu}>
-          <View style={styles.headerRow}>
-            <TouchableOpacity onPress={() => navigation.dispatch(DrawerActions.openDrawer())}>
-              <Ionicons name="menu" size={24} color="#333" />
-            </TouchableOpacity>
-            <Text style={styles.cardTitle}>Billing Home</Text>
-            <TouchableOpacity
-              onPress={() => router.push('/(drawer)/history')}
-            >
-              <Ionicons name="time-outline" size={24} color="#333" />
-            </TouchableOpacity>
-          </View>
-        </View>
+      <CustomAlert
+        visible={alert.visible}
+        title={alert.title}
+        message={alert.message}
+        type={alert.type}
+        onDismiss={dismissAlert}
+      />
 
-        <ScrollView
-          contentContainerStyle={styles.scrollContent}
-          showsVerticalScrollIndicator={false}
-          keyboardShouldPersistTaps="handled"
-        >
+      {/* Date Pickers */}
+      {showDatePicker && (
+        <DateTimePicker value={tripDate} mode="date" display="default" onChange={(_, d) => { setShowDatePicker(false); if (d) setTripDate(d); }} />
+      )}
+      {showPickupTimePicker && (
+        <DateTimePicker value={pickupTime} mode="time" display="default" is24Hour={false} onChange={(_, d) => { setShowPickupTimePicker(false); if (d) { setPickupTime(d); setPickupTimeSet(true); } }} />
+      )}
+      {showDropTimePicker && (
+        <DateTimePicker value={dropTime} mode="time" display="default" is24Hour={false} onChange={(_, d) => { setShowDropTimePicker(false); if (d) { setDropTime(d); setDropTimeSet(true); } }} />
+      )}
 
-          {/* Add Products */}
-          <View style={[styles.card, { zIndex: 10 }]}>
+      {/* Header */}
+      <View style={styles.header}>
+        <TouchableOpacity onPress={() => navigation.dispatch(DrawerActions.openDrawer())} style={styles.menuButton}>
+          <Ionicons name="menu" size={26} color="#1F2937" />
+        </TouchableOpacity>
+        <Text style={styles.headerTitle}>New Trip Invoice</Text>
+        <View style={{ width: 40 }} />
+      </View>
 
+      <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : undefined} style={{ flex: 1 }}>
+        <ScrollView showsVerticalScrollIndicator={false} contentContainerStyle={styles.scrollContent} keyboardShouldPersistTaps="handled">
 
-            <Text style={styles.sectionTitle}>Add Products</Text>
-            <Text style={styles.label}>Product Name</Text>
-
-            <View style={styles.autocompleteContainer}>
-              <TextInput
-                style={styles.input}
-                placeholder="Type product name..."
-                placeholderTextColor="#999"
-                value={productName}
-                onChangeText={handleSearchProduct}
-                onFocus={() => {
-                  if (productName) setShowDropdown(true);
-                }}
-                onSubmitEditing={() => setShowDropdown(false)}
-              />
-
-              {showDropdown && (
-                <View style={styles.dropdownList}>
-                  <ScrollView
-                    keyboardShouldPersistTaps="handled"
-                    nestedScrollEnabled={true} // Important for Android
-                    style={{ maxHeight: 200 }} // Ensure ScrollView respects the height
-                  >
-
-                    {filteredProducts.length === 0 ? (
-
-                      <View style={styles.noResult}>
-                        <Text style={{ color: '#999' }}>No matches. Use as custom item.</Text>
-                      </View>
-
-                    ) : (
-                      filteredProducts.map((item) => (
-
-                        <TouchableOpacity
-                          key={item.id}
-                          style={styles.dropdownItem}
-                          onPress={() => handleSelectProduct(item)}
-                        >
-
-                          <Text style={styles.dropdownItemName}>{item.name}</Text>
-                          <Text style={styles.dropdownItemPrice}>₹{item.price}</Text>
-
-
-                        </TouchableOpacity>
-                      ))
-                    )}
-
-                  </ScrollView>
-                </View>
-              )}
+          {/* 1. BILLED TO */}
+          <View style={styles.card}>
+            <View style={styles.cardHeader}>
+              <Ionicons name="person-circle" size={22} color="#3B82F6" />
+              <Text style={styles.cardTitle}>Billed To</Text>
             </View>
+            <Text style={styles.label}>Customer Name *</Text>
+            <TextInput style={styles.input} value={customerName} onChangeText={setCustomerName} />
 
             <View style={styles.row}>
-              <View style={[styles.column, { marginRight: 10 }]}>
-                <Text style={styles.label}>Quantity</Text>
-                <TextInput
-                  style={styles.input}
-                  value={qty}
-                  onChangeText={setQty}
-                  keyboardType="numeric"
-                />
+              <View style={[styles.inputGroup, { flex: 1, marginRight: 8 }]}>
+                <Text style={styles.label}>Phone Number</Text>
+                <TextInput style={styles.input} keyboardType="phone-pad" value={customerPhone} onChangeText={setCustomerPhone} />
               </View>
-
-              <View style={styles.column}>
-                <Text style={styles.label}>Rate (₹)</Text>
-                <TextInput
-                  style={[styles.input, { backgroundColor: '#E5E7EB', color: '#6B7280' }]}
-                  value={rate}
-                  editable={false}
-                  keyboardType="numeric"
-                  placeholder="0.00"
-                />
-              </View>
-            </View>
-
-
-
-            <TouchableOpacity style={styles.addButtonPrimary} onPress={handleAddItem}>
-              <Ionicons name="add" size={20} color="#FFF" style={{ marginRight: 5 }} />
-              <Text style={styles.addButtonTextPrimary}>Add Item</Text>
-            </TouchableOpacity>
-
-
-
-          </View>
-
-
-
-
-
-
-
-
-
-
-          {/* Labour Charges */}
-          <View style={styles.card}>
-            <Text style={styles.sectionTitle}>Labour Charges</Text>
-            <View style={styles.row}>
-              <View style={[styles.column, { marginRight: 10 }]}>
-                <Text style={styles.label}>Labour/Service Name</Text>
-                <TextInput
-                  style={styles.input}
-                  placeholder="e.g. Oil Change"
-                  placeholderTextColor="#999"
-                  value={labourName}
-                  onChangeText={setLabourName}
-                />
-              </View>
-              <View style={styles.column}>
-                <Text style={styles.label}>Cost (₹)</Text>
-                <TextInput
-                  style={styles.input}
-                  placeholder="0.00"
-                  placeholderTextColor="#999"
-                  keyboardType="numeric"
-                  value={labourCost}
-                  onChangeText={setLabourCost}
-                />
-              </View>
-            </View>
-
-            <TouchableOpacity style={styles.addButtonSecondary} onPress={handleAddLabour}>
-              <Ionicons name="add" size={20} color="#3B82F6" style={{ marginRight: 5 }} />
-              <Text style={styles.addButtonTextSecondary}>Add Labour</Text>
-            </TouchableOpacity>
-          </View>
-
-          {/* Bill Items */}
-          <View style={styles.card}>
-            <View style={styles.billHeaderRow}>
-              <Text style={styles.billSectionTitle}>Bill Items ({cartItems.length})</Text>
-              <Text style={styles.totalText}>Total: <Text style={styles.totalAmount}>₹{grandTotal.toFixed(2)}</Text></Text>
-            </View>
-
-            {cartItems.length === 0 ? (
-              <Text style={{ color: '#999', textAlign: 'center', padding: 10 }}>No items added yet</Text>
-            ) : (
-              cartItems.map((item, index) => (
-                <View key={item.id} style={[styles.billItem, index === cartItems.length - 1 && { borderBottomWidth: 0 }]}>
-                  <View style={styles.billItemDetails}>
-                    <Text style={styles.itemName}>{item.name}</Text>
-                    {item.type === 'product' ? (
-                      <Text style={styles.itemMeta}>Qty: {item.qty} x ₹{item.rate.toFixed(2)}</Text>
-                    ) : (
-                      <Text style={styles.itemMeta}>Service Charge</Text>
-                    )}
-                  </View>
-
-                  <View style={styles.billItemRight}>
-                    <Text style={styles.itemPrice}>₹{item.amount.toFixed(2)}</Text>
-                    <TouchableOpacity onPress={() => handleRemoveItem(item.id)}>
-                      <Ionicons name="trash-outline" size={20} color="#EF4444" />
+              <View style={[styles.inputGroup, { flex: 1 }]}>
+                <Text style={styles.label}>Customer Type</Text>
+                <View style={styles.toggleRow}>
+                  {['CORPORATE', 'INDIVIDUAL'].map((type) => (
+                    <TouchableOpacity
+                      key={type}
+                      style={[styles.toggleBtn, customerType === type && styles.toggleBtnActive]}
+                      onPress={() => setCustomerType(type)}
+                    >
+                      <Text style={[styles.toggleBtnText, customerType === type && styles.toggleBtnTextActive]}>
+                        {type === 'CORPORATE' ? 'Corporate' : 'Individual'}
+                      </Text>
                     </TouchableOpacity>
-                  </View>
+                  ))}
                 </View>
-              ))
-            )}
+              </View>
+            </View>
+
+            <Text style={styles.label}>Address</Text>
+            <TextInput style={styles.input} value={customerAddress} onChangeText={setCustomerAddress} multiline />
+            <Text style={styles.label}>GSTIN</Text>
+            <TextInput style={styles.input} value={customerGstin} onChangeText={setCustomerGstin} autoCapitalize="characters" />
           </View>
 
-          {/* Customer Information */}
+          {/* 2. TRIP DETAILS */}
           <View style={styles.card}>
-            <Text style={styles.sectionTitle}>Customer Information</Text>
-
-            <View style={styles.inputGroup}>
-              <Text style={styles.label}>Customer Name</Text>
-              <TextInput
-                style={styles.input}
-                placeholder="Enter customer name"
-                placeholderTextColor="#999"
-                value={customerName}
-                onChangeText={setCustomerName}
-              />
+            <View style={styles.cardHeader}>
+              <Ionicons name="map" size={22} color="#3B82F6" />
+              <Text style={styles.cardTitle}>Trip Details</Text>
             </View>
 
-            <View style={styles.inputGroup}>
-              <Text style={styles.label}>Phone Number <Text style={styles.optionalLabel}>(Optional)</Text></Text>
-              <TextInput
-                style={styles.input}
-                placeholder="Enter phone number"
-                placeholderTextColor="#999"
-                keyboardType="phone-pad"
-                value={phone}
-                onChangeText={setPhone}
-              />
-            </View>
-
-            <View style={styles.inputGroup}>
-              <Text style={styles.label}>Vehicle Name</Text>
-              <TextInput
-                style={styles.input}
-                placeholder="e.g. Honda City"
-                placeholderTextColor="#999"
-                value={vehicleName}
-                onChangeText={setVehicleName}
-              />
-            </View>
-
-            <View style={styles.inputGroup}>
-              <Text style={styles.label}>Vehicle Number <Text style={styles.optionalLabel}>(Optional)</Text></Text>
-              <TextInput
-                style={styles.input}
-                placeholder="Enter vehicle number"
-                placeholderTextColor="#999"
-                value={vehicle}
-                onChangeText={setVehicle}
-              />
-            </View>
-          </View>
-
-          {/* Service Details & Remarks */}
-          <View style={styles.card}>
-            <Text style={styles.sectionTitle}>Service Details</Text>
             <View style={styles.row}>
-              <View style={[styles.column, { marginRight: 10 }]}>
-                <Text style={styles.label}>Current KM</Text>
-                <TextInput
-                  style={styles.input}
-                  placeholder="e.g. 12500"
-                  placeholderTextColor="#999"
-                  keyboardType="numeric"
-                  value={currentKm}
-                  onChangeText={setCurrentKm}
-                />
+              <View style={[styles.inputGroup, { flex: 1, marginRight: 8 }]}>
+                <Text style={styles.label}>Pickup Location</Text>
+                <TextInput style={styles.input} value={pickupLocation} onChangeText={setPickupLocation} />
               </View>
-
-              <View style={styles.column}>
-                <Text style={styles.label}>Next Service KM</Text>
-                <TextInput
-                  style={styles.input}
-                  placeholder="e.g. 15000"
-                  placeholderTextColor="#999"
-                  keyboardType="numeric"
-                  value={nextServiceKm}
-                  onChangeText={setNextServiceKm}
-                />
+              <View style={[styles.inputGroup, { flex: 1 }]}>
+                <Text style={styles.label}>Pickup Time</Text>
+                <TouchableOpacity style={styles.timeButton} onPress={() => setShowPickupTimePicker(true)}>
+                  <Ionicons name="time-outline" size={18} color="#3B82F6" />
+                  <Text style={[styles.timeButtonText, !pickupTimeSet && { color: '#9CA3AF' }]}>
+                    {pickupTimeSet ? formatTime(pickupTime) : 'Select Time'}
+                  </Text>
+                </TouchableOpacity>
               </View>
             </View>
 
-            <View style={styles.inputGroup}>
-              <Text style={styles.label}>Remarks / Notes</Text>
-              <TextInput
-                style={[styles.input, styles.textArea]}
-                placeholder="Any specific notes for this bill..."
-                placeholderTextColor="#999"
-                multiline={true}
-                numberOfLines={3}
-                textAlignVertical="top"
-                value={remarks}
-                onChangeText={setRemarks}
-              />
+            <View style={styles.row}>
+              <View style={[styles.inputGroup, { flex: 1, marginRight: 8 }]}>
+                <Text style={styles.label}>Drop Location</Text>
+                <TextInput style={styles.input} value={dropLocation} onChangeText={setDropLocation} />
+              </View>
+              <View style={[styles.inputGroup, { flex: 1 }]}>
+                <Text style={styles.label}>Drop Time</Text>
+                <TouchableOpacity style={styles.timeButton} onPress={() => setShowDropTimePicker(true)}>
+                  <Ionicons name="time-outline" size={18} color="#3B82F6" />
+                  <Text style={[styles.timeButtonText, !dropTimeSet && { color: '#9CA3AF' }]}>
+                    {dropTimeSet ? formatTime(dropTime) : 'Select Time'}
+                  </Text>
+                </TouchableOpacity>
+              </View>
             </View>
 
-            <View style={styles.inputGroup}>
-              <Text style={styles.label}>Next Service Reminder <Text style={styles.optionalLabel}>(Optional)</Text></Text>
-              <TouchableOpacity
-                style={styles.datePickerButton}
-                onPress={() => setShowServiceDatePicker(true)}
-              >
-                <Ionicons name="calendar-outline" size={18} color="#3B82F6" />
-                <Text style={styles.datePickerText}>
-                  {nextServiceDate
-                    ? nextServiceDate.toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' })
-                    : 'Set next service date'}
-                </Text>
-                {nextServiceDate && (
-                  <TouchableOpacity onPress={() => setNextServiceDate(null)} hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}>
-                    <Ionicons name="close-circle" size={18} color="#9CA3AF" />
-                  </TouchableOpacity>
-                )}
-              </TouchableOpacity>
-              {showServiceDatePicker && (
-                <DateTimePicker
-                  value={nextServiceDate || new Date()}
-                  mode="date"
-                  display={Platform.OS === 'ios' ? 'spinner' : 'default'}
-                  minimumDate={new Date()}
-                  onChange={(_event, selectedDate) => {
-                    if (Platform.OS === 'android') setShowServiceDatePicker(false);
-                    if (selectedDate) setNextServiceDate(selectedDate);
-                  }}
-                />
-              )}
-            </View>
-          </View>
-
-          {/* Advance Payment */}
-          <View style={styles.card}>
-            <Text style={styles.sectionTitle}>Payment Details</Text>
-            <View style={styles.inputGroup}>
-              <Text style={styles.label}>Advance Payment (₹)</Text>
-              <TextInput
-                style={styles.input}
-                placeholder="e.g. 500"
-                placeholderTextColor="#999"
-                keyboardType="numeric"
-                value={advancePayment}
-                onChangeText={setAdvancePayment}
-              />
-            </View>
-            <View style={styles.inputGroup}>
-              <Text style={styles.label}>Pending Amount (₹) <Text style={styles.optionalLabel}>(Auto-calculated)</Text></Text>
-              <TextInput
-                style={[styles.input, { backgroundColor: '#E5E7EB', color: '#6B7280' }]}
-                value={pendingAmount}
-                editable={false}
-              />
-            </View>
-          </View>
-
-          {/* Footer Button - Updated with Loading State */}
-          <View style={styles.footerContainer}>
-            <TouchableOpacity
-              style={[styles.printButton, isSaving && { opacity: 0.7 }]}
-              onPress={handlePrintBill}
-              disabled={isSaving}
-            >
-              {isSaving ? (
-                <ActivityIndicator color="#FFF" style={{ marginRight: 8 }} />
-              ) : (
-                <Ionicons name="print" size={20} color="#FFF" style={{ marginRight: 8 }} />
-              )}
-              <Text style={styles.printButtonText}>
-                {isSaving ? "Saving Bill..." : "Save & Print Bill"}
+            <Text style={styles.label}>Trip Date</Text>
+            <TouchableOpacity style={styles.timeButton} onPress={() => setShowDatePicker(true)}>
+              <Ionicons name="calendar-outline" size={18} color="#3B82F6" />
+              <Text style={styles.timeButtonText}>
+                {tripDate.toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' })}
               </Text>
             </TouchableOpacity>
           </View>
 
-          <View style={{ height: 40 }} />
+          {/* 3. DRIVER & VEHICLE */}
+          <View style={styles.card}>
+            <View style={styles.cardHeader}>
+              <Ionicons name="car" size={22} color="#3B82F6" />
+              <Text style={styles.cardTitle}>Driver & Vehicle</Text>
+            </View>
+            <Text style={styles.label}>Vehicle Model</Text>
+            <TextInput style={styles.input} value={vehicleModel} onChangeText={setVehicleModel} />
+            <View style={styles.row}>
+              <View style={[styles.inputGroup, { flex: 1, marginRight: 8 }]}>
+                <Text style={styles.label}>Driver Name</Text>
+                <TextInput style={styles.input} value={driverName} onChangeText={setDriverName} autoCapitalize="characters" />
+              </View>
+              <View style={[styles.inputGroup, { flex: 1 }]}>
+                <Text style={styles.label}>Vehicle Number</Text>
+                <TextInput style={styles.input} value={driverVehicleNumber} onChangeText={setDriverVehicleNumber} autoCapitalize="characters" />
+              </View>
+            </View>
+          </View>
+
+          {/* 4. FARE & CHARGES */}
+          <View style={styles.card}>
+            <View style={styles.cardHeader}>
+              <Ionicons name="receipt" size={22} color="#3B82F6" />
+              <Text style={styles.cardTitle}>Fare & Charges</Text>
+            </View>
+
+            <View style={styles.row}>
+              <View style={[styles.inputGroup, { flex: 1, marginRight: 8 }]}>
+                <Text style={styles.label}>Total KM</Text>
+                <UnitInput value={totalKm} onChangeText={setTotalKm} placeholder="0" unit="KM" />
+              </View>
+              <View style={[styles.inputGroup, { flex: 1, marginRight: 8 }]}>
+                <Text style={styles.label}>Rate / KM</Text>
+                <UnitInput value={ratePerKm} onChangeText={setRatePerKm} placeholder="0" unit="₹" />
+              </View>
+              <View style={[styles.inputGroup, { flex: 1 }]}>
+                <Text style={styles.label}>Total Hours</Text>
+                <UnitInput value={totalHours} onChangeText={setTotalHours} placeholder="0" unit="HRS" />
+              </View>
+            </View>
+
+            <View style={styles.row}>
+              <View style={[styles.inputGroup, { flex: 1, marginRight: 8 }]}>
+                <Text style={styles.label}>Driver Bata</Text>
+                <UnitInput value={driverBata} onChangeText={setDriverBata} placeholder="0" unit="₹" />
+              </View>
+              <View style={[styles.inputGroup, { flex: 1 }]}>
+                <Text style={styles.label}>Toll & Parking</Text>
+                <UnitInput value={tollAndParking} onChangeText={setTollAndParking} placeholder="0" unit="₹" />
+              </View>
+            </View>
+
+            <View style={styles.row}>
+              <View style={[styles.inputGroup, { flex: 1, marginRight: 8 }]}>
+                <Text style={styles.label}>Extra Hours</Text>
+                <UnitInput value={extraHours} onChangeText={setExtraHours} placeholder="0" unit="HRS" />
+              </View>
+              <View style={[styles.inputGroup, { flex: 1 }]}>
+                <Text style={styles.label}>Extra Amount</Text>
+                <UnitInput value={extraHoursAmount} onChangeText={setExtraHoursAmount} placeholder="0" unit="₹" />
+              </View>
+            </View>
+          </View>
+
+          {/* 5. BILL SUMMARY */}
+          <View style={styles.card}>
+            <View style={styles.cardHeader}>
+              <Ionicons name="calculator" size={22} color="#3B82F6" />
+              <Text style={styles.cardTitle}>Bill Summary</Text>
+            </View>
+
+            <View style={styles.summaryRow}>
+              <Text style={styles.summaryLabel}>Cab Fare ({numTotalKm} KM × ₹{numRatePerKm})</Text>
+              <Text style={styles.summaryValue}>₹{cabFare.toFixed(2)}</Text>
+            </View>
+            {numDriverBata > 0 && (
+              <View style={styles.summaryRow}>
+                <Text style={styles.summaryLabel}>Driver Bata</Text>
+                <Text style={styles.summaryValue}>₹{numDriverBata.toFixed(2)}</Text>
+              </View>
+            )}
+            {numTollAndParking > 0 && (
+              <View style={styles.summaryRow}>
+                <Text style={styles.summaryLabel}>Toll & Parking</Text>
+                <Text style={styles.summaryValue}>₹{numTollAndParking.toFixed(2)}</Text>
+              </View>
+            )}
+            {numExtraHoursAmount > 0 && (
+              <View style={styles.summaryRow}>
+                <Text style={styles.summaryLabel}>Extra Hours ({extraHours} HRS)</Text>
+                <Text style={styles.summaryValue}>₹{numExtraHoursAmount.toFixed(2)}</Text>
+              </View>
+            )}
+
+            <View style={styles.divider} />
+
+            <View style={[styles.summaryRow, { marginBottom: 16 }]}>
+              <Text style={styles.totalLabel}>Total Payable</Text>
+              <Text style={styles.totalValue}>₹{grandTotal.toFixed(2)}</Text>
+            </View>
+
+            <Text style={styles.label}>Advance Paid</Text>
+            <UnitInput value={advancePayment} onChangeText={setAdvancePayment} placeholder="0" unit="₹" />
+
+            <View style={[styles.summaryRow, { marginTop: 12 }]}>
+              <Text style={styles.totalLabel}>Balance</Text>
+              <Text style={[styles.totalValue, { color: pendingAmount > 0 ? '#EF4444' : '#10B981' }]}>
+                ₹{pendingAmount.toFixed(2)}
+              </Text>
+            </View>
+          </View>
+
+          <View style={{ height: 20 }} />
         </ScrollView>
       </KeyboardAvoidingView>
+
+      {/* Footer Buttons */}
+      <View style={styles.footer}>
+        <TouchableOpacity style={[styles.actionButton, styles.printButton]} onPress={handlePrintBill} disabled={isSaving}>
+          <Ionicons name="print-outline" size={20} color="#3B82F6" />
+          <Text style={styles.printButtonText}>{isSaving ? 'Saving...' : 'Print Bill'}</Text>
+        </TouchableOpacity>
+        <TouchableOpacity style={[styles.actionButton, styles.shareButton]} onPress={handleShareBill} disabled={isSaving}>
+          <Ionicons name="share-social-outline" size={20} color="#FFF" />
+          <Text style={styles.shareButtonText}>{isSaving ? 'Saving...' : 'Share PDF'}</Text>
+        </TouchableOpacity>
+      </View>
     </SafeAreaView>
   );
 }
 
 const styles = StyleSheet.create({
-  safeArea: {
-    flex: 1,
-    backgroundColor: "#fff",
-
-  },
-  keyboardView: {
-    flex: 1,
-    backgroundColor: '#F3F4F6',
-  },
-  headerTitleContainer: {
-    alignItems: 'center',
-    paddingVertical: 10,
-    backgroundColor: '#F3F4F6',
-  },
-  screenHeaderLabel: {
-    fontSize: 16,
-    color: '#6B7280',
-    fontWeight: '500',
-  },
-  scrollContent: {
-    paddingHorizontal: 16,
-    paddingBottom: 20,
-  },
-  cardMenu: {
-    backgroundColor: "#fff",
-    height: 50,
-    marginBottom: 30,
-    justifyContent: "center",
-    paddingHorizontal: 16,
-  },
-  card: {
-    backgroundColor: '#FFFFFF',
-    borderRadius: 12,
-    padding: 16,
-    marginBottom: 16,
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 1 },
-    shadowOpacity: 0.05,
-    shadowRadius: 2,
-    elevation: 2,
-  },
-  headerRow: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-  },
-  cardTitle: {
-    fontSize: 18,
-    fontWeight: '700',
-    color: '#111827',
-  },
-  sectionTitle: {
-    fontSize: 16,
-    fontWeight: '700',
-    color: '#1F2937',
-    marginBottom: 12,
-  },
-  label: {
-    fontSize: 14,
-    fontWeight: '600',
-    color: '#374151',
-    marginBottom: 6,
-  },
-  optionalLabel: {
-    fontWeight: '400',
-    color: '#9CA3AF',
-  },
-  autocompleteContainer: {
-    marginBottom: 12,
-    zIndex: 100,
-    position: 'relative'
-  },
-  dropdownList: {
-    position: 'absolute',
-    top: '100%',
-    left: 0,
-    right: 0,
-    backgroundColor: '#FFF',
-    borderRadius: 8,
-    borderWidth: 1,
-    borderColor: '#E5E7EB',
-    //maxHeight: 200,
-    shadowColor: '#000',
-    shadowOpacity: 0.1,
-    shadowRadius: 5,
-    elevation: 5,
-    zIndex: 1000,
-    overflow: "hidden"
-  },
-  dropdownItem: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    padding: 12,
-    borderBottomWidth: 1,
-    borderBottomColor: '#F3F4F6',
-  },
-  dropdownItemName: {
-    fontSize: 14,
-    color: '#333'
-  },
-  dropdownItemPrice: {
-    fontSize: 14,
-    fontWeight: '600',
-    color: '#3B82F6'
-  },
-  noResult: {
-    padding: 12,
-    alignItems: 'center'
-  },
-  input: {
-    backgroundColor: '#F9FAFB',
-    borderWidth: 1,
-    borderColor: '#E5E7EB',
-    borderRadius: 8,
-    paddingHorizontal: 12,
-    paddingVertical: 10,
-    fontSize: 14,
-    color: '#111827',
-  },
-  inputGroup: {
-    marginBottom: 12,
-  },
-  row: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    marginBottom: 12,
-  },
-  column: {
-    flex: 1,
-  },
-  addButtonPrimary: {
-    backgroundColor: '#3B82F6',
-    borderRadius: 8,
-    paddingVertical: 12,
-    flexDirection: 'row',
-    justifyContent: 'center',
-    alignItems: 'center',
-    marginTop: 4,
-  },
-  addButtonTextPrimary: {
-    color: '#FFF',
-    fontSize: 15,
-    fontWeight: '600',
-  },
-  addButtonSecondary: {
-    backgroundColor: '#DBEAFE',
-    borderRadius: 8,
-    paddingVertical: 12,
-    flexDirection: 'row',
-    justifyContent: 'center',
-    alignItems: 'center',
-    marginTop: 4,
-  },
-  addButtonTextSecondary: {
-    color: '#2563EB',
-    fontSize: 15,
-    fontWeight: '600',
-  },
-  billHeaderRow: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    marginBottom: 12,
-  },
-  billSectionTitle: {
-    fontSize: 16,
-    fontWeight: '700',
-    color: '#1F2937',
-  },
-  totalText: {
-    fontSize: 14,
-    color: '#1F2937',
-    fontWeight: '600',
-  },
-  totalAmount: {
-    color: '#3B82F6',
-    fontWeight: '700',
-  },
-  billItem: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'flex-start',
-    backgroundColor: '#FFFFFF',
-    paddingVertical: 12,
-    borderBottomWidth: 1,
-    borderBottomColor: '#F3F4F6',
-  },
-  billItemDetails: {
-    flex: 1,
-  },
-  itemName: {
-    fontSize: 15,
-    fontWeight: '600',
-    color: '#111827',
-    marginBottom: 2,
-  },
-  itemMeta: {
-    fontSize: 13,
-    color: '#6B7280',
-  },
-  billItemRight: {
-    alignItems: 'flex-end',
-    justifyContent: 'space-between',
-    height: 40,
-  },
-  itemPrice: {
-    fontSize: 15,
-    fontWeight: '700',
-    color: '#111827',
-  },
-  footerContainer: {
-    marginTop: 4,
-  },
-  printButton: {
-    backgroundColor: '#3B82F6',
-    borderRadius: 8,
-    paddingVertical: 14,
-    flexDirection: 'row',
-    justifyContent: 'center',
-    alignItems: 'center',
-  },
-  printButtonText: {
-    color: '#FFFFFF',
-    fontSize: 16,
-    fontWeight: '600',
-  },
-  textArea: {
-    height: 80,
-    paddingTop: 10,
-  },
-  datePickerButton: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    backgroundColor: '#F9FAFB',
-    borderWidth: 1,
-    borderColor: '#E5E7EB',
-    borderRadius: 8,
-    paddingHorizontal: 12,
-    paddingVertical: 12,
-    gap: 8,
-  },
-  datePickerText: {
-    flex: 1,
-    fontSize: 14,
-    color: '#111827',
-  },
+  container: { flex: 1, backgroundColor: '#F3F4F6' },
+  header: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: 16, paddingVertical: 12, backgroundColor: '#FFFFFF', borderBottomWidth: 1, borderBottomColor: '#E5E7EB' },
+  menuButton: { padding: 8, marginLeft: -8 },
+  headerTitle: { fontSize: 20, fontWeight: 'bold', color: '#1F2937' },
+  scrollContent: { padding: 16, paddingBottom: 20 },
+  card: { backgroundColor: '#FFFFFF', borderRadius: 12, padding: 16, marginBottom: 16, shadowColor: '#000', shadowOffset: { width: 0, height: 1 }, shadowOpacity: 0.05, shadowRadius: 2, elevation: 2 },
+  cardHeader: { flexDirection: 'row', alignItems: 'center', marginBottom: 14, paddingBottom: 12, borderBottomWidth: 1, borderBottomColor: '#F3F4F6' },
+  cardTitle: { fontSize: 17, fontWeight: '600', color: '#1F2937', marginLeft: 8 },
+  row: { flexDirection: 'row', marginBottom: 0 },
+  inputGroup: { marginBottom: 12 },
+  label: { fontSize: 12, fontWeight: '600', color: '#4B5563', marginBottom: 6, marginTop: 4 },
+  input: { backgroundColor: '#F9FAFB', borderWidth: 1, borderColor: '#D1D5DB', borderRadius: 8, paddingHorizontal: 12, paddingVertical: 10, fontSize: 15, color: '#1F2937' },
+  timeButton: { flexDirection: 'row', alignItems: 'center', backgroundColor: '#F9FAFB', borderWidth: 1, borderColor: '#D1D5DB', borderRadius: 8, paddingHorizontal: 12, paddingVertical: 10 },
+  timeButtonText: { marginLeft: 8, fontSize: 14, color: '#1F2937', fontWeight: '500' },
+  toggleRow: { flexDirection: 'row', backgroundColor: '#F3F4F6', borderRadius: 8, borderWidth: 1, borderColor: '#D1D5DB', overflow: 'hidden' },
+  toggleBtn: { flex: 1, paddingVertical: 10, alignItems: 'center', justifyContent: 'center' },
+  toggleBtnActive: { backgroundColor: '#3B82F6' },
+  toggleBtnText: { fontSize: 12, fontWeight: '700', color: '#6B7280' },
+  toggleBtnTextActive: { color: '#FFFFFF' },
+  summaryRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 },
+  summaryLabel: { fontSize: 14, color: '#4B5563' },
+  summaryValue: { fontSize: 14, fontWeight: '600', color: '#1F2937' },
+  divider: { height: 1, backgroundColor: '#E5E7EB', marginVertical: 12 },
+  totalLabel: { fontSize: 16, fontWeight: '700', color: '#1F2937' },
+  totalValue: { fontSize: 18, fontWeight: '800', color: '#1F2937' },
+  footer: { flexDirection: 'row', padding: 16, backgroundColor: '#FFFFFF', borderTopWidth: 1, borderTopColor: '#E5E7EB' },
+  actionButton: { flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', paddingVertical: 14, borderRadius: 8 },
+  printButton: { backgroundColor: '#EFF6FF', borderWidth: 1, borderColor: '#3B82F6', marginRight: 8 },
+  printButtonText: { color: '#3B82F6', fontSize: 16, fontWeight: '600', marginLeft: 8 },
+  shareButton: { backgroundColor: '#3B82F6', marginLeft: 8 },
+  shareButtonText: { color: '#FFFFFF', fontSize: 16, fontWeight: '600', marginLeft: 8 },
 });

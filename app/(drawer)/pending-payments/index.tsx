@@ -73,7 +73,7 @@ export default function PendingPaymentsScreen() {
         const q = search.toLowerCase();
         return (
           String(bill.customerName || '').toLowerCase().includes(q) ||
-          String(bill.vehicleNumber || '').toLowerCase().includes(q) ||
+          String(bill.driverVehicleNumber || '').toLowerCase().includes(q) ||
           String(bill.id || '').toLowerCase().includes(q)
         );
       })
@@ -153,7 +153,7 @@ export default function PendingPaymentsScreen() {
         <View style={styles.row}>
           <View style={{ flex: 1 }}>
             <Text style={styles.customerName}>{item.customerName}</Text>
-            <Text style={styles.vehicleInfo}>{item.vehicleNumber || 'N/A'}</Text>
+            <Text style={styles.vehicleInfo}>{item.vehicleModel || 'Cab'} ({item.driverVehicleNumber || 'N/A'})</Text>
           </View>
           <Text style={styles.pendingAmount}>₹{getCalculatedPendingAmount(item).toFixed(2)}</Text>
         </View>

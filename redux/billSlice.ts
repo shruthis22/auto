@@ -1,232 +1,111 @@
 import { createAsyncThunk, createSlice } from '@reduxjs/toolkit';
 import { RootState } from './store';
 
-
-
-// REPLACE THIS WITH YOUR NEW DEPLOYED GOOGLE APPS SCRIPT URL
-const GOOGLE_SHEET_API_URL = "https://script.google.com/macros/s/AKfycbyl1eF7NiOand9pZNI7Sd7OFkp6I-F_bVFarhpReQou52d8vFEAfUUa2I9wZMYpbOd1/exec";
-
-
-// --- Interfaces ---
-export interface BillItem {
-  id: string;
-  name: string;
-  qty: number;
-  rate: number;
-  amount: number;
-  type: 'product' | 'labour';
-}
-
-export interface Product {
-  id: string;
-  name: string;
-  price: string;
-}
+// We will use the URL you provided, but you must change it to 'Anyone' access
+const GOOGLE_SHEET_API_URL = "https://script.google.com/macros/s/AKfycbzBi5KT5KAPVGf86WW3O5V-qF_QrHCBXiS9W98OdPChBa8L6UsGbmHgpyoY1-gc5paf/exec";
 
 export interface Bill {
   id: string;
   customerName: string;
-  vehicleNumber: string;
-  date: string;
-  status: 'Paid' | 'Pending' | 'Overdue';
-  amount: number;
-  items: BillItem[];
+  customerAddress?: string;
+  customerGstin?: string;
+  customerType?: string; // e.g., 'CORPORATE'
   customerPhone?: string;
-  subtotal: number;
-  tax: number;
-  discount: number;
+  date: string;
+  
+  // Trip details
+  pickupLocation: string;
+  pickupTime: string;
+  dropLocation: string;
+  dropTime: string;
+  
+  // Cab Fare details
+  vehicleModel: string;
+  totalKm: number;
+  ratePerKm: number;
+  totalHours: number;
+  
+  // Driver Details
+  driverName: string;
+  driverVehicleNumber: string;
+  tripDate: string;
+  
+  // Additional Charges
+  driverBata: number;
+  tollAndParking: number;
+  extraHours: number;
+  extraHoursAmount: number;
+
+  // Totals
+  cabFare: number;
   grandTotal: number;
-  remarks: string;
-  currentKm?: number;
-  nextServiceKm?: number;
-  vehicleName?: string;
-  advancePayment?: number;
-  nextServiceDate?: string;
-  pendingAmount?: number;
+  advancePayment: number;
+  pendingAmount: number;
+
+  status: 'Pending' | 'Paid';
   paymentHistory?: { date: string; amount: number }[];
 }
 
-export interface BillingState {
-  products: Product[];
+interface BillingState {
   bills: Bill[];
   status: 'idle' | 'loading' | 'succeeded' | 'failed';
   error: string | null;
 }
 
 const initialState: BillingState = {
-  products: [],
   bills: [],
   status: 'idle',
   error: null,
 };
 
-
-
-
-
-
-
-
-// --- Helper: Safe Fetch with Timeout ---
-const safeFetch = async (url: string, options: RequestInit = {}, timeout = 15000) => {
+// Simple fetch wrapper with timeout
+const fetchWithTimeout = async (url: string, options: RequestInit = {}, timeout = 15000) => {
   const controller = new AbortController();
   const id = setTimeout(() => controller.abort(), timeout);
   try {
-    const response = await fetch(url, {
-      ...options,
-      signal: controller.signal,
-    });
-    if (!response.ok) {
-      throw new Error(`HTTP Error: ${response.status} ${response.statusText}`);
-    }
-    const text = await response.text();
-    try {
-      return JSON.parse(text);
-    } catch {
-      throw new Error("Invalid JSON response from server");
-    }
-  } catch (error: any) {
-    if (error.name === 'AbortError') {
-      throw new Error("Request timed out");
-    }
-    throw error;
-  } finally {
+    const response = await fetch(url, { ...options, signal: controller.signal });
     clearTimeout(id);
+    return response;
+  } catch (error) {
+    clearTimeout(id);
+    throw error;
   }
 };
 
-// --- Helper: Deep Sanitization ---
-const sanitizeBillItem = (item: any): BillItem => ({
-  id: String(item?.id || Math.random().toString(36).substr(2, 9)),
-  name: String(item?.name || 'Unknown Item'),
-  qty: Number(item?.qty) || 0,
-  rate: Number(item?.rate) || 0,
-  amount: Number(item?.amount) || 0,
-  type: (item?.type === 'product' || item?.type === 'labour') ? item.type : 'product',
-});
-
-// Fetch Products (GET ?type=products)
-export const fetchProductsFromGoogleSheets = createAsyncThunk(
-  'billing/fetchProducts',
-  async (_, { rejectWithValue }) => {
-    try {
-      const data = await safeFetch(`${GOOGLE_SHEET_API_URL}?type=products`);
-      if (data.status === 'error') throw new Error(data.message);
-      if (!Array.isArray(data)) throw new Error("Invalid data format: expected array");
-
-      return data.map((p: any) => ({
-        id: String(p.id),
-        name: String(p.name),
-        price: String(p.price)
-      })) as Product[];
-    } catch (error: any) {
-      return rejectWithValue(error.message);
+const safeFetch = async (url: string, options: RequestInit = {}) => {
+  try {
+    const response = await fetchWithTimeout(url, options);
+    const text = await response.text();
+    if (!response.ok) {
+      throw new Error(`HTTP Error ${response.status}: ${text}`);
     }
+    return JSON.parse(text);
+  } catch (error: any) {
+    throw new Error(error.message || 'Network request failed');
   }
-);
+};
 
-// Save Product
-export const saveProductToGoogleSheets = createAsyncThunk(
-  'billing/saveProduct',
-  async (newProduct: Product, { rejectWithValue }) => {
-    try {
-      const result = await safeFetch(GOOGLE_SHEET_API_URL, {
-        method: 'POST',
-        headers: { "Content-Type": "text/plain;charset=utf-8" },
-        body: JSON.stringify({ ...newProduct, _sheetType: 'products' }),
-      });
-      if (result.status === 'error') throw new Error(result.message);
-      return newProduct;
-    } catch (error: any) {
-      return rejectWithValue(error.message);
-    }
-  }
-);
-
-// Fetch Bills (GET ?type=bills)
-export const fetchBillsFromGoogleSheets = createAsyncThunk(
+// Async Thunks
+export const fetchBillsFromGoogleSheets = createAsyncThunk<Bill[], void, { state: RootState }>(
   'billing/fetchBills',
   async (_, { rejectWithValue }) => {
     try {
       const data = await safeFetch(`${GOOGLE_SHEET_API_URL}?type=bills`);
       if (data.status === 'error') throw new Error(data.message);
       if (!Array.isArray(data)) throw new Error("Invalid data format: expected array");
-
-      // Deep Sanitize Data
-      const sanitizedBills = data.map((b: any) => {
-        // Handle 'items' which might be a JSON string or already an object
-        let parsedItems: BillItem[] = [];
-        try {
-          if (typeof b.items === 'string') {
-            parsedItems = JSON.parse(b.items);
-            // Handle double stringification
-            while (typeof parsedItems === 'string') {
-              parsedItems = JSON.parse(parsedItems);
-            }
-          } else if (Array.isArray(b.items)) {
-            parsedItems = b.items;
-          }
-        } catch (e) {
-          console.warn("Failed to parse items for bill", b.id);
-          parsedItems = [];
-        }
-
-        let parsedHistory: { date: string; amount: number }[] = [];
-        try {
-          if (typeof b.paymentHistory === 'string') {
-            parsedHistory = JSON.parse(b.paymentHistory);
-            // Handle double stringification
-            while (typeof parsedHistory === 'string') {
-              parsedHistory = JSON.parse(parsedHistory);
-            }
-          } else if (Array.isArray(b.paymentHistory)) {
-            parsedHistory = b.paymentHistory;
-          }
-        } catch (e) {
-          console.warn("Failed to parse paymentHistory for bill", b.id);
-          parsedHistory = [];
-        }
-
-        return {
-          ...b,
-          id: String(b.id),
-          customerName: String(b.customerName || 'Unknown'),
-          vehicleNumber: String(b.vehicleNumber || ''),
-          date: String(b.date || new Date().toISOString()),
-          status: b.status || 'Pending',
-          amount: Number(b.amount) || 0,
-          subtotal: Number(b.subtotal) || 0,
-          tax: Number(b.tax) || 0,
-          discount: Number(b.discount) || 0,
-          grandTotal: Number(b.grandTotal) || 0,
-          remarks: String(b.remarks || ''),
-          currentKm: Number(b.currentKm) || 0,
-          nextServiceKm: Number(b.nextServiceKm) || 0,
-          advancePayment: b.advancePayment ? Number(b.advancePayment) : 0,
-          nextServiceDate: b.nextServiceDate ? String(b.nextServiceDate) : '',
-          pendingAmount: b.pendingAmount ? Number(b.pendingAmount) : 0,
-          // CRITICAL: Ensure items is always an array of valid objects
-          items: Array.isArray(parsedItems) ? parsedItems.map(sanitizeBillItem) : [],
-          paymentHistory: Array.isArray(parsedHistory) ? parsedHistory : [],
-        };
-      });
-
-      return sanitizedBills as Bill[];
+      return data as Bill[];
     } catch (error: any) {
       return rejectWithValue(error.message);
     }
   }
 );
 
-// Save Bill
-export const saveBillToGoogleSheets = createAsyncThunk(
+export const saveBillToGoogleSheets = createAsyncThunk<Bill, Bill, { state: RootState }>(
   'billing/saveBill',
   async (newBill: Bill, { rejectWithValue }) => {
     try {
       const payload = {
         ...newBill,
-        items: JSON.stringify(newBill.items || []),
-        paymentHistory: JSON.stringify(newBill.paymentHistory || []),
         _sheetType: 'bills'
       };
       const result = await safeFetch(GOOGLE_SHEET_API_URL, {
@@ -234,144 +113,97 @@ export const saveBillToGoogleSheets = createAsyncThunk(
         headers: { "Content-Type": "text/plain;charset=utf-8" },
         body: JSON.stringify(payload),
       });
-      if (result.status === 'error') throw new Error(result.message);
-      return newBill;
+
+      if (result.status === 'success') {
+        return newBill;
+      } else {
+        throw new Error(result.message || "Failed to save bill");
+      }
     } catch (error: any) {
       return rejectWithValue(error.message);
     }
   }
 );
 
-// Delete Product
-export const deleteProductFromGoogleSheets = createAsyncThunk(
-  'billing/deleteProduct',
-  async (productId: string, { rejectWithValue }) => {
+export const updateBillInGoogleSheets = createAsyncThunk<Bill, { id: string; updates: Partial<Bill> }, { state: RootState }>(
+  'billing/updateBill',
+  async ({ id, updates }, { rejectWithValue }) => {
     try {
+      const payload = {
+        action: 'update',
+        type: 'bills',
+        id: id,
+        updates: updates
+      };
+      
       const result = await safeFetch(GOOGLE_SHEET_API_URL, {
         method: 'POST',
         headers: { "Content-Type": "text/plain;charset=utf-8" },
-        body: JSON.stringify({ action: 'delete', type: 'products', id: productId }),
+        body: JSON.stringify(payload),
       });
-      if (result.status === 'error') throw new Error(result.message);
-      return productId;
+
+      if (result.status === 'success') {
+        return { id, updates } as any; 
+      } else {
+        throw new Error(result.message || "Failed to update bill");
+      }
     } catch (error: any) {
       return rejectWithValue(error.message);
     }
   }
 );
 
-// Delete Bill
-export const deleteBillFromGoogleSheets = createAsyncThunk(
+export const deleteBillFromGoogleSheets = createAsyncThunk<string, string, { state: RootState }>(
   'billing/deleteBill',
   async (billId: string, { rejectWithValue }) => {
     try {
-      const result = await safeFetch(GOOGLE_SHEET_API_URL, {
-        method: 'POST',
-        headers: { "Content-Type": "text/plain;charset=utf-8" },
-        body: JSON.stringify({ action: 'delete', type: 'bills', id: billId }),
-      });
-      if (result.status === 'error') throw new Error(result.message);
-      return billId;
-    } catch (error: any) {
-      return rejectWithValue(error.message);
-    }
-  }
-);
-
-export const updateBillInGoogleSheets = createAsyncThunk(
-  'billing/updateBill',
-  async (
-    { id, updates }: { id: string; updates: Partial<Bill> },
-    { rejectWithValue, getState }
-  ) => {
-    try {
-      const state = getState() as RootState;
-      const existingBill = state.billing.bills.find((b: any) => b.id === id);
-      if (!existingBill) throw new Error('Bill not found locally');
-
-      const updatedBill = { ...existingBill, ...updates };
-
-      // 1. Delete old row
-      await safeFetch(GOOGLE_SHEET_API_URL, {
-        method: 'POST',
-        headers: { "Content-Type": "text/plain;charset=utf-8" },
-        body: JSON.stringify({ action: 'delete', type: 'bills', id }),
-      });
-
-      // 2. Save updated row
       const payload = {
-        ...updatedBill,
-        items: JSON.stringify(updatedBill.items || []),
-        paymentHistory: JSON.stringify(updatedBill.paymentHistory || []),
-        _sheetType: 'bills'
+        action: 'delete',
+        type: 'bills',
+        id: billId
       };
-      
-      const saveResult = await safeFetch(GOOGLE_SHEET_API_URL, {
+      const result = await safeFetch(GOOGLE_SHEET_API_URL, {
         method: 'POST',
         headers: { "Content-Type": "text/plain;charset=utf-8" },
         body: JSON.stringify(payload),
       });
 
-      if (saveResult.status === 'error') throw new Error(saveResult.message);
-      
-      return { id, updates };
+      if (result.status === 'success') {
+        return billId;
+      } else {
+        throw new Error(result.message || "Failed to delete bill");
+      }
     } catch (error: any) {
       return rejectWithValue(error.message);
     }
   }
 );
 
-// The Slice
-const billingSlice = createSlice({
-
-
+const billSlice = createSlice({
   name: 'billing',
   initialState,
   reducers: {},
-
   extraReducers: (builder) => {
-
     builder
-      // Products
-      .addCase(fetchProductsFromGoogleSheets.fulfilled, (state, action) => {
-        state.products = action.payload;
+      .addCase(fetchBillsFromGoogleSheets.pending, (state) => {
+        state.status = 'loading';
       })
-      .addCase(saveProductToGoogleSheets.fulfilled, (state, action) => {
-        state.products.push(action.payload);
-      })
-      .addCase(deleteProductFromGoogleSheets.fulfilled, (state, action) => {
-        state.products = state.products.filter(p => p.id !== action.payload);
-      })
-
-      // Bills
       .addCase(fetchBillsFromGoogleSheets.fulfilled, (state, action) => {
-        const fetchedBills = action.payload;
-        
-        // Merge fetched bills with local state to preserve dropped fields
-        state.bills = fetchedBills.map((fetchedBill: Bill) => {
-          const localBill = state.bills.find(b => b.id === fetchedBill.id);
-          if (localBill) {
-            return {
-              ...fetchedBill,
-              nextServiceDate: fetchedBill.nextServiceDate || localBill.nextServiceDate,
-              advancePayment: fetchedBill.advancePayment || localBill.advancePayment,
-              pendingAmount: fetchedBill.pendingAmount || localBill.pendingAmount,
-              paymentHistory: fetchedBill.paymentHistory || localBill.paymentHistory,
-            };
-          }
-          return fetchedBill;
-        });
+        state.status = 'succeeded';
+        state.bills = action.payload;
+      })
+      .addCase(fetchBillsFromGoogleSheets.rejected, (state, action) => {
+        state.status = 'failed';
+        state.error = action.payload as string;
       })
       .addCase(saveBillToGoogleSheets.fulfilled, (state, action) => {
-        const exists = state.bills.some(b => b.id === action.payload.id);
-        if (!exists) {
-          state.bills.unshift(action.payload);
-        }
+        state.bills.unshift(action.payload);
       })
       .addCase(updateBillInGoogleSheets.fulfilled, (state, action) => {
-        const index = state.bills.findIndex(b => b.id === action.payload.id);
+        const { id, updates } = action.payload as any;
+        const index = state.bills.findIndex(b => b.id === id);
         if (index !== -1) {
-          state.bills[index] = { ...state.bills[index], ...action.payload.updates };
+          state.bills[index] = { ...state.bills[index], ...updates };
         }
       })
       .addCase(deleteBillFromGoogleSheets.fulfilled, (state, action) => {
@@ -380,10 +212,4 @@ const billingSlice = createSlice({
   },
 });
 
-
-
-
-
-
-//export const { addProductLocal } = billingSlice.actions;
-export default billingSlice.reducer;
+export default billSlice.reducer;
